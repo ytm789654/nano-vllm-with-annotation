@@ -32,6 +32,11 @@ class BlockManager:
         self.free_block_ids: deque[int] = deque(range(num_blocks))
         self.used_block_ids: set[int] = set()
 
+    '''
+    prefix表示是否有前缀 也就是当前是否是所有tokens的第一个块
+    如果不是就把之前的hash也加入进来 这样即使token id相同 因为前缀不同也会得到不一样的hash值
+    而如果相同就代表可以共用cache
+    '''
     @classmethod
     def compute_hash(cls, token_ids: list[int], prefix: int = -1):
         h = xxhash.xxh64()
@@ -55,6 +60,10 @@ class BlockManager:
         self.used_block_ids.remove(block_id)
         self.free_block_ids.append(block_id)
 
+    '''
+    用h记录前缀的hash, 前缀如果相同可以共用相同的cache
+    返回cache的块数
+    '''
     def can_allocate(self, seq: Sequence) -> int:
         h = -1
         num_cached_blocks = 0
@@ -72,6 +81,11 @@ class BlockManager:
             return -1
         return num_cached_blocks
 
+    '''
+    allocate需要分别处理两种情况:
+        1. seq已经有部分token与其他seq有可以共用的KV cache 那么把共用的部分 ref_cnt + 1 可以共用的数量由can_allocate计算得出并通过参数num_cached_blocks传递
+        2. seq自己特有的部分, 调用_allocate_block 分配新的block_id
+    '''
     def allocate(self, seq: Sequence, num_cached_blocks: int):
         assert not seq.block_table
         h = -1
@@ -107,6 +121,9 @@ class BlockManager:
         if len(seq) % self.block_size == 1:
             seq.block_table.append(self._allocate_block())
 
+    '''
+    只有当cached token填满一个block的时候才更新block内的token id 和其对应的hash 方便其他seq寻找公共前缀
+    '''
     def hash_blocks(self, seq: Sequence):
         start = seq.num_cached_tokens // self.block_size
         end = (seq.num_cached_tokens + seq.num_scheduled_tokens) // self.block_size

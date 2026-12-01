@@ -6,7 +6,13 @@ import triton.language as tl
 from flash_attn import flash_attn_varlen_func, flash_attn_with_kvcache
 from nanovllm.utils.context import get_context
 
-
+'''
+KV cache是分layer存储的
+这里k_cache_ptr v_cache_ptr是该层的KV cache 的指针 每一层有num_blocks * block_size个 slot
+每个slot的大小是D 存储一个token的key/value
+slot mapping 是prepare_prefill/decode阶段对应每个token生成的slot编号
+所以slot * D 就是k_cache_ptr偏移到对应的slot
+'''
 @triton.jit
 def store_kvcache_kernel(
     key_ptr,
@@ -19,7 +25,7 @@ def store_kvcache_kernel(
     D: tl.constexpr,
 ):
     idx = tl.program_id(0)
-    slot = tl.load(slot_mapping_ptr + idx)
+    slot = tl.load(slot_mapping_ptr + idx)  # slot 是prepare_prefill/decode阶段对应每个token生成的slot编号 这里用tl.load把这个编号取出来 slot是一个值
     if slot == -1: return
     key_offsets = idx * key_stride + tl.arange(0, D)
     value_offsets = idx * value_stride + tl.arange(0, D)
@@ -29,7 +35,11 @@ def store_kvcache_kernel(
     tl.store(k_cache_ptr + cache_offsets, key)
     tl.store(v_cache_ptr + cache_offsets, value)
 
-
+'''
+N = batch里的token数量
+由每个执行单元负责一个token的kv cache的存储工作
+key 和value是batch里所有token的key value 而不是某一个seq用来做attention的kv
+'''
 def store_kvcache(key: torch.Tensor, value: torch.Tensor, k_cache: torch.Tensor, v_cache: torch.Tensor, slot_mapping: torch.Tensor):
     N, num_heads, head_dim = key.shape
     D = num_heads * head_dim

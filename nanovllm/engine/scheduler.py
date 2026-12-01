@@ -26,7 +26,7 @@ class Scheduler:
         scheduled_seqs = []
         num_batched_tokens = 0
 
-        # prefill
+        # prefill and preempted
         while self.waiting and len(scheduled_seqs) < self.max_num_seqs:
             seq = self.waiting[0]
             remaining = self.max_num_batched_tokens - num_batched_tokens
@@ -54,6 +54,11 @@ class Scheduler:
         if scheduled_seqs:
             return scheduled_seqs, True
 
+        '''
+        每次循环从running 队列里弹出一个seq并判断能否分配kv cache
+            如果不能分配 就释放running队列里部分seq使用的资源
+            如果能分配就预分配一个block id并加入scheduled seq
+        '''
         # decode
         while self.running and len(scheduled_seqs) < self.max_num_seqs:
             seq = self.running.popleft()
@@ -72,12 +77,19 @@ class Scheduler:
         self.running.extendleft(reversed(scheduled_seqs))
         return scheduled_seqs, False
 
+    '''
+    如果block不够用了 就调用这个函数释放占用的block
+    并将seq放回waiting队列 状态改为prefill 但是放在队列左边 仍然有更高优先级被先调度
+    '''
     def preempt(self, seq: Sequence):
         seq.status = SequenceStatus.WAITING
         seq.is_prefill = True
         self.block_manager.deallocate(seq)
         self.waiting.appendleft(seq)
 
+    '''
+    如果新生成的token是eos 释放掉seq和seq使用的block
+    '''
     def postprocess(self, seqs: list[Sequence], token_ids: list[int], is_prefill: bool):
         for seq, token_id in zip(seqs, token_ids):
             self.block_manager.hash_blocks(seq)

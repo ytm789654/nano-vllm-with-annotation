@@ -112,6 +112,14 @@ class ModelRunner:
         block_bytes = 2 * hf_config.num_hidden_layers * self.block_size * num_kv_heads * head_dim * hf_config.dtype.itemsize
         config.num_kvcache_blocks = int(total * config.gpu_memory_utilization - used - peak + current) // block_bytes
         assert config.num_kvcache_blocks > 0
+        '''
+        shape: 2, hf_config.num_hidden_layers, config.num_kvcache_blocks, self.block_size, num_kv_heads, head_dim
+        2 K V 分别存储的cache
+        layers 模型的层数 每层都有各自的kvcache
+        num 每层可以存的块数
+        block_size 每块可以容纳的token数
+        num_kv_heads, head_dim 乘积为d 也就是模型宽度
+        '''
         self.kv_cache = torch.empty(2, hf_config.num_hidden_layers, config.num_kvcache_blocks, self.block_size, num_kv_heads, head_dim)
         layer_id = 0
         for module in self.model.modules():
@@ -126,6 +134,22 @@ class ModelRunner:
         block_tables = torch.tensor(block_tables, dtype=torch.int32, pin_memory=True).cuda(non_blocking=True)
         return block_tables
 
+    '''
+    每个seq需要的kv cache block可能是不同的 因为有些seq可以共用其他seq相同的前缀(以block size个token为粒度复用)
+    inputids positions cu_seqlens_q cu_seqlens_k等都是一维的数据
+    inputids 记录了每个seq所有的不共用前缀的token序列 拼接在一个一维list里
+        共用的前缀(cached tokens)不需要参与计算 因为其对应的Q矩阵对后续每层KV的影响已经被计算过了
+        这是因为Q中的每个token(对应Q矩阵的一行)会体现在当层的输出 下层的输入O的对应行
+        这意味着cached tokens对应的O是相同的 对后续KV cache的影响也是相同的 所以不必重复计算
+        也就是说 可以跳过cached tokens 只计算scheduled tokens
+    positions 记录了每个inputids里每个token在seq里的下标 与inputids里的token id 一一对应
+    cu_seqlens_q cu_seqlens_k 则记录了n个长度 n = len(seqs)
+        cu_seqlens_q 代表了 某个seq在inputids里占的长度 没有计算公共前缀
+        cu_seqlens_k 代表了 某个seq在计算中参与的实际长度 计算了公共前缀
+    slot mapping
+        每个block里都有block size个slot 每个slot用来记录单个token的cache 每个slot有全局的编号 实际上是从0 ~ block_num * block_size -1
+        slot mapping长度与inputids相同 记录了每个inputids对应的token要写入的 slot编号
+    '''
     def prepare_prefill(self, seqs: list[Sequence]):
         input_ids = []
         positions = []
