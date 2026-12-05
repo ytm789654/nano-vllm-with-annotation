@@ -7,6 +7,11 @@ from nanovllm.engine.block_manager import BlockManager
 
 class Scheduler:
 
+    '''
+    waiting: 等待prefill的seq队列
+    running: decoding的seq队列
+    max_num_batched_tokens: 每一次可以调度的最大token数 是batch里所有seq的被调度的token数总和
+    '''
     def __init__(self, config: Config):
         self.max_num_seqs = config.max_num_seqs
         self.max_num_batched_tokens = config.max_num_batched_tokens
@@ -22,11 +27,14 @@ class Scheduler:
     def add(self, seq: Sequence):
         self.waiting.append(seq)
 
+    '''
+    优先调度prefill 
+    '''
     def schedule(self) -> tuple[list[Sequence], bool]:
         scheduled_seqs = []
         num_batched_tokens = 0
 
-        # prefill and preempted
+        # prefill
         while self.waiting and len(scheduled_seqs) < self.max_num_seqs:
             seq = self.waiting[0]
             remaining = self.max_num_batched_tokens - num_batched_tokens
@@ -55,9 +63,9 @@ class Scheduler:
             return scheduled_seqs, True
 
         '''
-        每次循环从running 队列里弹出一个seq并判断能否分配kv cache
+            每次循环从running 队列里弹出一个seq并判断能否分配kv cache block
             如果不能分配 就释放running队列里部分seq使用的资源
-            如果能分配就预分配一个block id并加入scheduled seq
+            如果能分配且有需求就预分配一个block id并加入scheduled seq
         '''
         # decode
         while self.running and len(scheduled_seqs) < self.max_num_seqs:
@@ -80,6 +88,7 @@ class Scheduler:
     '''
     如果block不够用了 就调用这个函数释放占用的block
     并将seq放回waiting队列 状态改为prefill 但是放在队列左边 仍然有更高优先级被先调度
+    同时要注意到 preempt会清空KV cache 这意味着需要重新做prefill 所以把状态也改回了prefill
     '''
     def preempt(self, seq: Sequence):
         seq.status = SequenceStatus.WAITING
